@@ -198,6 +198,18 @@ cleanup_cache() {
         rm -f -- "$orphan"
     done
 
+    # Video stills are full-size PNGs: a removed clip's stayed forever (21 of 30
+    # on 2026-12-01). Hex names only, so a still mid-render (*.tmp.png) is safe.
+    if [ -d "$LIVE_DIR" ]; then
+        for src in "${files[@]}" "$current"; do
+            if is_live "$src"; then printf '%s/%s.png\n' "$LIVE_DIR" "$(path_sha "$src")"; fi
+        done | sort -u >"$keep_file"
+        find "$LIVE_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{40}[.]png' -print 2>/dev/null |
+            sort | comm -23 - "$keep_file" | while IFS= read -r orphan; do
+            rm -f -- "$orphan"
+        done
+    fi
+
     rm -f "$keep_file" "${keep_file}.all" "$cached_file"
 }
 

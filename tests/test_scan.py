@@ -39,6 +39,13 @@ class ScanRecords(unittest.TestCase):
         kept = hashlib.sha1(str(image).encode()).hexdigest()
         keep = [thumbs / f'{kept}.{ext}' for ext in ('jpg', 'schemes-v1')]
         drop = [thumbs / f'gone.{ext}' for ext in ('jpg', 'color', 'schemes-v1')] + [thumbs / f'{kept}.palette-v1']
+        # Video stills: the library clip's stays, a removed clip's goes, a render in flight is left alone.
+        clip = self.library / 'clip.mp4'
+        clip.touch()
+        live = self.home / 'cache/wallpaper-picker/live'
+        live.mkdir(parents=True)
+        keep += [live / f'{hashlib.sha1(str(clip).encode()).hexdigest()}.png', live / f'{"0" * 40}.123.tmp.png']
+        drop += [live / f'{"a" * 40}.png']
         for file in keep + drop:
             file.write_text('x')
             os.utime(file, (time.time() + 60, time.time() + 60))
