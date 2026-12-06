@@ -57,6 +57,7 @@ Node.js/npm. Installs and `--check` also check the desktop tools below.
 | mpvpaper, ffmpeg, Python 3 and a systemd user session, optional | Live wallpapers |
 | ffprobe, optional | Prepare downloaded videos with `import-live.sh` |
 | notify-send, optional | Desktop error notifications |
+| gio from GLib, optional | Move to Trash |
 
 The scripts are bundled with the extension; the source clone can live anywhere
 or be removed after installation. The installer downloads npm dependencies.
@@ -82,10 +83,18 @@ favourites and local settings are kept outside the checkout.
   selected one; names also live in tooltips and search.
 - **Collections and filters.** Subfolders become collections, and Archive/Old
   folders get their own filter. Filter by colour (**Ctrl+Shift+F**), favourites,
-  live or still, or **Recently Used**, and combine a colour with a collection.
+  live or still, or **Recently Used** (skips any you replaced within 15 s), and
+  combine a colour with a collection.
   The picker remembers your filter and sort.
 - **Compare on the desktop.** **Ctrl+T** sets the selected wallpaper and keeps
   the picker open, so you can try a few in a row.
+- **Variants stack.** Files named `name-anything` beside `name` in one folder
+  (recolours, crops, edits) show as one tile: the one on the desktop, else the
+  original. **Ctrl+G** opens the stack to flip through it with **Ctrl+T**.
+  Favourites, Recently Used and search list every variant. **Random Wallpaper**
+  picks a picture first, then one of its variants.
+- **Move to Trash** from the action panel sends a file to the desktop Trash
+  with `gio`, so it can be restored. The current wallpaper can't be trashed.
 - **Search** matches names, titles, tags, folders and colour names.
   Abbreviations such as `lndscp` work when nothing matches literally.
 - **Sort** by colour, date or name. Names sort naturally (Night 2 before Night 10).
@@ -113,6 +122,7 @@ favourites and local settings are kept outside the checkout.
 | Enter | Choose colours, then apply |
 | Shift+Enter | Set immediately (or open colours when immediate apply is the default) |
 | Ctrl+T | Set and keep the picker open, to compare a few on the desktop |
+| Ctrl+G | Show the selected wallpaper's variants, or the whole library again |
 | Ctrl+Shift+R | Random still from the current search/filter |
 | Ctrl+F | Add/remove favourite |
 | Ctrl+Shift+F | Filter by colour, within the current collection |

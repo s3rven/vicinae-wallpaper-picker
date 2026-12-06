@@ -169,6 +169,27 @@ try {
   const withCurrent = numbered.map((w, i) => ({ ...w, current: i === 2 }));
   assert.deepEqual(lib.pinnedFirst(withCurrent, new Set([numbered[1].path])).map((w) => w.title), ["Night 10", "Night 2", "Night 1"]);
   assert.deepEqual(lib.pinnedFirst(withCurrent, new Set()).map((w) => w.title), ["Night 10", "Night 1", "Night 2"]);
+
+  // Variants stack under the shortest stem in the same folder; a lookalike name elsewhere does not.
+  const stackFiles = ["/w/a.png", "/w/a-red.png", "/w/a-red-v2.png", "/w/b.jpg", "/w/ab-x.jpg", "/x/a-blue.png", "/w/a-b-c/d-e.jpg"]
+    .map((path) => ({ ...wallpaper, path, name: path.split("/").pop(), current: false }));
+  const roots = lib.variantRoots(stackFiles);
+  assert.deepEqual([...roots], [["/w/a-red.png", "/w/a.png"], ["/w/a-red-v2.png", "/w/a.png"]]);
+  assert.deepEqual(lib.collapseVariants(stackFiles, roots).map((w) => w.path), ["/w/a.png", "/w/b.jpg", "/w/ab-x.jpg", "/x/a-blue.png", "/w/a-b-c/d-e.jpg"]);
+  // The variant on the desktop stands for its stack, where that variant sits in the order.
+  const onDesktop = stackFiles.map((w) => ({ ...w, current: w.path === "/w/a-red-v2.png" }));
+  assert.deepEqual(lib.collapseVariants(onDesktop, roots).map((w) => w.path).slice(0, 2), ["/w/a-red-v2.png", "/w/b.jpg"]);
+  // Without the original in view, the first variant shown stands in.
+  assert.deepEqual(lib.collapseVariants(stackFiles.slice(1, 3), roots).map((w) => w.path), ["/w/a-red.png"]);
+  // The highlight stays at its position when tiles change, so it reads whatever tile is there now.
+  const [t1, t2, t3] = stackFiles;
+  assert.deepEqual(lib.positionOf([[t1], [t2, t3]], t3.path), [1, 1]);
+  assert.equal(lib.positionOf([[t1]], "/missing.png"), null);
+  assert.equal(lib.tileAt([[t1], [t3, t2]], [1, 1]), t2);
+  assert.equal(lib.tileAt([[], [t3]], [0, 4]), t3);
+  assert.equal(lib.tileAt([[]], [0, 0]), undefined);
+  const plain = stackFiles.slice(3);
+  assert.equal(lib.collapseVariants(plain, lib.variantRoots(plain)), plain);
   globalThis.vicinae.preferences = { includeCurrent: false, scanDepth: "1" };
   assert.equal(lib.commandOptions().scan.includeCurrent, false);
   assert.equal(lib.commandOptions().scan.depth, "1");
@@ -220,6 +241,10 @@ try {
   writeFileSync(join(tempDir, "wallpaper-picker", "history"), "t1\t/a.jpg\nt2\t/b c.jpg\njunk\nt3\t/a.jpg\n\t/no-time.jpg\nt4\t\n");
   assert.deepEqual(lib.readHistory(), ["/a.jpg", "/b c.jpg"]);
   assert.deepEqual(lib.readHistory(1), ["/a.jpg"]);
+  // A wallpaper replaced within 15 s was only tried; the newest one is on the desktop and stays.
+  writeFileSync(join(tempDir, "wallpaper-picker", "history"),
+    "2026-12-01T12:00:00+0200\t/kept.jpg\n2026-12-01T12:10:00+0200\t/tried.jpg\n2026-12-01T12:10:05+0200\t/now.jpg\n");
+  assert.deepEqual(lib.readHistory(), ["/now.jpg", "/kept.jpg"]);
 
   // Directory preferences resolve consistently with the scanner, including
   // aliases and trailing slashes, so metadata is looked up by the right key.

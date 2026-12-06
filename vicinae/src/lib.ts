@@ -190,6 +190,53 @@ export function pinnedFirst(items: Wallpaper[], favourites: Set<string>): Wallpa
   return items.some((w) => rank(w) < 2) ? [...items].sort((a, b) => rank(a) - rank(b)) : items;
 }
 
+// "<stem>-<anything>" beside "<stem>" in one folder is a variant of it (a recolour,
+// crop or edit). Each maps to the shortest such stem, so "a-red-v2" stacks under "a".
+export function variantRoots(items: Wallpaper[]): Map<string, string> {
+  const byStem = new Map(items.map((w) => [w.path.replace(/\.[^./]+$/, ""), w.path]));
+  const roots = new Map<string, string>();
+  for (const [stem, path] of byStem) {
+    for (let i = stem.indexOf("-", stem.lastIndexOf("/") + 1); i > 0; i = stem.indexOf("-", i + 1)) {
+      const root = byStem.get(stem.slice(0, i));
+      if (root) { roots.set(path, root); break; }
+    }
+  }
+  return roots;
+}
+
+// Vicinae keeps its grid highlight on the same section and index when the tiles
+// change (filter, sort, rescan, trash) and reports nothing, so the selection is a
+// position in the runs shown: one run in a flat grid, one per Grid.Section.
+export function positionOf(runs: Wallpaper[][], id: string): [number, number] | null {
+  for (const [s, run] of runs.entries()) {
+    const i = run.findIndex((w) => w.path === id);
+    if (i >= 0) return [s, i];
+  }
+  return null;
+}
+
+// Past the end Vicinae selects the first tile, and reports that one.
+export function tileAt(runs: Wallpaper[][], [s, i]: [number, number]): Wallpaper | undefined {
+  return runs[s]?.[i] ?? runs.find((run) => run.length > 0)?.[0];
+}
+
+// One tile per stack, in place: the variant on the desktop, else the original, else the first shown.
+export function collapseVariants(items: Wallpaper[], roots: Map<string, string>): Wallpaper[] {
+  const rootOf = (w: Wallpaper) => roots.get(w.path) ?? w.path;
+  const rank = (w: Wallpaper) => (w.current ? 0 : w.path === rootOf(w) ? 1 : 2);
+  const kept = new Map<string, Wallpaper>();
+  for (const w of items) {
+    const k = kept.get(rootOf(w));
+    if (!k || rank(w) < rank(k)) kept.set(rootOf(w), w);
+  }
+  return kept.size === items.length ? items : items.filter((w) => kept.get(rootOf(w)) === w);
+}
+
+// gio puts the file in the desktop Trash, where it can be restored; Vicinae's own trash() deletes it for good.
+export async function moveToTrash(path: string): Promise<void> {
+  await run("gio", ["trash", "--", path], { timeout: 10_000 });
+}
+
 // scan-wallpapers.sh emits one tab-separated record per wallpaper:
 //   path \t name \t thumb \t current \t color \t folder \t mtime \t brightness
 // Fields past the second are optional in older output, so every read past
@@ -574,6 +621,7 @@ export const FAVOURITES_FILE =
   process.env.WALLPAPER_PICKER_FAVOURITES || join(STATE_DIR, "wallpaper-picker", "favourites");
 
 // apply-wallpaper.sh appends "TIME<TAB>PATH" per change; newest distinct paths first.
+// One replaced within 15 s was tried, not used: on 12-01 that was 107 of 192 changes.
 export function readHistory(limit = 60): string[] {
   let lines: string[];
   try {
@@ -582,9 +630,15 @@ export function readHistory(limit = 60): string[] {
     return [];
   }
   const recent = new Set<string>();
+  let next = NaN;
   for (let i = lines.length - 1; i >= 0 && recent.size < limit; i--) {
     const tab = lines[i].indexOf("\t");
-    if (tab > 0 && tab < lines[i].length - 1) recent.add(lines[i].slice(tab + 1));
+    if (tab <= 0 || tab === lines[i].length - 1) continue;
+    const at = Date.parse(lines[i].slice(0, tab));
+    // An unreadable time or a clock that stepped back keeps the entry.
+    const tried = next - at >= 0 && next - at < 15_000;
+    next = at;
+    if (!tried) recent.add(lines[i].slice(tab + 1));
   }
   return [...recent];
 }

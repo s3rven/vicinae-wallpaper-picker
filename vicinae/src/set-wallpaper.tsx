@@ -26,6 +26,7 @@ import {
   Wallpaper,
   applyWallpaper,
   capitalise,
+  collapseVariants,
   compareWallpaperNames,
   colourOrder,
   createSearchIndex,
@@ -37,9 +38,11 @@ import {
   liveStatus,
   libraryDirectory,
   missingTools,
+  moveToTrash,
   nameOf,
   prettyName,
   pinnedFirst,
+  positionOf,
   previewWorkPending,
   readableName,
   readCachedLibrary,
@@ -50,7 +53,9 @@ import {
   readView,
   scanWallpapers,
   searchLibrary,
+  tileAt,
   transitionOf,
+  variantRoots,
   wallpaperPreview,
   writeCachedLibrary,
   writeFavourites,
@@ -301,15 +306,16 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
   // The picker closes on apply, so the log read at open stays current.
   const [recent] = useState(() => readHistory());
   const [live, setLive] = useState<LiveStatus | null>(readLiveStatus);
-  const [selectedPath, setSelectedPath] = useState("");
+  // The highlight as Vicinae holds it (see positionOf). Handlers read it when
+  // invoked: the panel is rebuilt only after Vicinae gets the next render (~16 ms).
+  const position = useRef<[number, number]>([0, 0]);
+  const [, redraw] = useState(0);
+  // The original of a stack whose variants fill the grid, or "".
+  const [stack, setStack] = useState("");
   // Set from this open picker with Ctrl+T. The scan's `current` stays as it was,
   // because moving the new one to the front would reorder the grid under the cursor.
   const [onDesktop, setOnDesktop] = useState("");
   const isCurrent = useCallback((w: Wallpaper) => onDesktop ? w.path === onDesktop : w.current, [onDesktop]);
-  // The panel below is rebuilt only after Vicinae receives the next render (throttled
-  // to ~16 ms), so Enter right after an arrow key runs the previous tile's panel.
-  // Its handlers act on the tile Vicinae last reported instead.
-  const reported = useRef("");
   const { push } = useNavigation();
   const [scanError, setScanError] = useState("");
   const [canCreatePreviews] = useState(imageToolsAvailable);
@@ -415,16 +421,28 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
     return src.sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
   }, [wallpapers, sort]);
 
+  const roots = useMemo(() => variantRoots(wallpapers), [wallpapers]);
+  const stackSizes = useMemo(() => {
+    const sizes = new Map<string, number>();
+    for (const root of roots.values()) sizes.set(root, (sizes.get(root) ?? 1) + 1);
+    return sizes;
+  }, [roots]);
+  const rootOf = useCallback((w: Wallpaper) => roots.get(w.path) ?? w.path, [roots]);
+  // A stack is one tile, so views that stack count tiles: one per original.
+  const tileCount = useCallback((items: Wallpaper[]) => new Set(items.map(rootOf)).size, [rootOf]);
+
   const colourScope = useMemo(() => colour ? wallpapers.filter((w) => w.color && w.group === colour) : wallpapers, [wallpapers, colour]);
   const folders = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const w of wallpapers) if (!isArchived(w)) counts.set(w.folder, 0);
-    for (const w of colourScope) if (!isArchived(w)) counts.set(w.folder, (counts.get(w.folder) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => folderLabel(a[0]).localeCompare(folderLabel(b[0])));
-  }, [wallpapers, colourScope]);
+    const tiles = new Map<string, Set<string>>();
+    for (const w of wallpapers) if (!isArchived(w)) tiles.set(w.folder, new Set());
+    for (const w of colourScope) if (!isArchived(w)) tiles.get(w.folder)?.add(rootOf(w));
+    return [...tiles.entries()].map(([folder, set]) => [folder, set.size] as const)
+      .sort((a, b) => folderLabel(a[0]).localeCompare(folderLabel(b[0])));
+  }, [wallpapers, colourScope, rootOf]);
 
-  const archiveCount = useMemo(() => colourScope.filter(isArchived).length, [colourScope]);
-  const activeCount = colourScope.length - archiveCount;
+  const archiveCount = useMemo(() => tileCount(colourScope.filter(isArchived)), [colourScope, tileCount]);
+  const activeCount = useMemo(() => tileCount(colourScope.filter((w) => !isArchived(w))), [colourScope, tileCount]);
+  const stillCount = useMemo(() => tileCount(colourScope.filter((w) => !isArchived(w) && !isLive(w.path))), [colourScope, tileCount]);
   const favouriteCount = useMemo(
     () => colourScope.filter((w) => favourites.has(w.path)).length,
     [colourScope, favourites],
@@ -438,23 +456,33 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
   // a library's most vivid "yellow" was a near-black brown, unreadable in the menu.
   const colourDetectionPending = useMemo(() => canCreatePreviews && wallpapers.some((w) => !w.color), [wallpapers, canCreatePreviews]);
   const colours = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const w of baseFiltered) if (w.group && w.color) counts.set(w.group, (counts.get(w.group) ?? 0) + 1);
-    return COLOR_GROUPS.map((g) => ({ name: g, count: counts.get(g) ?? 0, swatch: COLOUR_SWATCHES[g] }))
+    const tiles = new Map<string, Set<string>>();
+    const listsVariants = filter === "fav" || filter === "recent";
+    for (const w of baseFiltered) {
+      if (w.group && w.color) tiles.set(w.group, (tiles.get(w.group) ?? new Set()).add(listsVariants ? w.path : rootOf(w)));
+    }
+    return COLOR_GROUPS.map((g) => ({ name: g, count: tiles.get(g)?.size ?? 0, swatch: COLOUR_SWATCHES[g] }))
       .filter((c) => c.count > 0 || c.name === colour || colourDetectionPending);
-  }, [baseFiltered, colour, colourDetectionPending]);
+  }, [baseFiltered, filter, rootOf, colour, colourDetectionPending]);
 
   const filtered = useMemo(() => filterLibrary(sorted, filter, favourites, colour, recent), [sorted, filter, favourites, colour, recent]);
   const searchIndex = useMemo(() => createSearchIndex(wallpapers), [wallpapers]);
-  const shown = useMemo(() => searchLibrary(filtered, browseMode ? "" : query, searchIndex), [filtered, browseMode, query, searchIndex]);
   const searching = !browseMode && query.trim().length > 0;
+  // A rescan that removed the stack falls back to the library.
+  const openStack = stackSizes.has(stack) ? stack : "";
+  // Favourites and Recently Used are picks, so they list every variant; so does a search.
+  const collapse = !openStack && !searching && filter !== "fav" && filter !== "recent";
+  const shown = useMemo(() => {
+    const found = searchLibrary(openStack ? sorted.filter((w) => rootOf(w) === openStack) : filtered, browseMode ? "" : query, searchIndex);
+    return collapse ? collapseVariants(found, roots) : found;
+  }, [openStack, sorted, rootOf, filtered, browseMode, query, searchIndex, collapse, roots]);
 
   const randomCandidates = useMemo(() => shown.filter((w) => !isCurrent(w) && !isLive(w.path)), [shown, isCurrent]);
 
   // The whole-library views (All, Stills, Live) lead with the current wallpaper
   // and the favourites, so the picker opens on what is on the desktop. A folder,
   // the favourites or a search already chose a subset and keeps its own order.
-  const pinTop = !searching && (filter === "" || filter === "stills" || filter === "live");
+  const pinTop = !searching && (openStack !== "" || filter === "" || filter === "stills" || filter === "live");
   const isPinned = useCallback((w: Wallpaper) => w.current || favourites.has(w.path), [favourites]);
   const groups = useMemo(() => {
     if (searching) return [{ key: "results", title: "Search Results", items: shown }];
@@ -467,16 +495,37 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
   }, [shown, mode.group, favourites, pinTop, columns, searching, isPinned]);
 
   const flatItems = useMemo(() => pinTop ? pinnedFirst(shown, favourites) : shown, [shown, favourites, pinTop]);
-  // When the tiles reorder, Vicinae keeps its highlight on the same index and
-  // reports nothing, so an id reported for the old order must not steer Enter.
-  useEffect(() => { if (!selectedPath) reported.current = ""; }, [flatItems, groups]);
-  const selected = useMemo(() => shown.find((w) => w.path === selectedPath) ??
-    (layoutMode === "flat" ? flatItems[0] : groups[0]?.items[0]), [shown, selectedPath, flatItems, groups, layoutMode]);
+  // The tiles as Vicinae indexes them: one run in a flat grid, one per section otherwise.
+  const runs = useMemo(() => layoutMode === "flat" ? [flatItems] : groups.length > 1 ? groups.map((g) => g.items) : [groups[0]?.items ?? []],
+    [layoutMode, flatItems, groups]);
+  const shownRuns = useRef(runs);
+  shownRuns.current = runs;
+  const selected = tileAt(runs, position.current);
 
   function showAllWallpapers() {
+    setStack("");
     setFilter("");
     setColour("");
     setQuery("");
+  }
+
+  function pickColour(name: string) {
+    setStack("");
+    setColour(name);
+  }
+
+  async function trash(w: Wallpaper) {
+    const name = w.title || readableName(w.name) || prettyName(w.name);
+    try {
+      await moveToTrash(w.path);
+    } catch {
+      await showToast({ style: Toast.Style.Failure, title: `Could not move ${name} to the Trash` }).catch(() => undefined);
+      return;
+    }
+    const next = library.current.filter((x) => x.path !== w.path);
+    setWallpapers(next);
+    writeCachedLibrary(next, scanOptions);
+    await showToast({ style: Toast.Style.Success, title: `Moved ${name} to the Trash`, message: "Restore it from the file manager's Trash." }).catch(() => undefined);
   }
 
   function clearFiltersAction() {
@@ -504,7 +553,7 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
     });
   }, []);
   const hasLive = useMemo(() => wallpapers.some((w) => isLive(w.path)), [wallpapers]);
-  const liveCount = useMemo(() => colourScope.filter((w) => !isArchived(w) && isLive(w.path)).length, [colourScope]);
+  const liveCount = useMemo(() => tileCount(colourScope.filter((w) => !isArchived(w) && isLive(w.path))), [colourScope, tileCount]);
 
   async function controlLive(next: Partial<LiveStatus>, args: string[], title: string) {
     if (!(await liveControl(...args))) {
@@ -522,9 +571,9 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
   function colourActions() {
     return (
       <ActionPanel.Submenu title={colour ? `Colour: ${capitalise(colour)}` : "Filter by Colour"} icon={Icon.Swatch} shortcut={{ modifiers: ["cmd", "shift"], key: "f" }}>
-        <Action title="All Colours" icon={colour ? Icon.Layers : Icon.Check} onAction={() => setColour("")} />
+        <Action title="All Colours" icon={colour ? Icon.Layers : Icon.Check} onAction={() => pickColour("")} />
         {colours.map((c) => <Action key={c.name} title={`${capitalise(c.name)} (${c.count})`}
-          icon={colour === c.name ? Icon.Check : { source: Icon.CircleFilled, tintColor: c.swatch }} onAction={() => setColour(c.name)} />)}
+          icon={colour === c.name ? Icon.Check : { source: Icon.CircleFilled, tintColor: c.swatch }} onAction={() => pickColour(c.name)} />)}
       </ActionPanel.Submenu>
     );
   }
@@ -543,7 +592,7 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
 
   // One panel for the whole grid: applying first, then the selected file, then the view.
   function tileActions(w: Wallpaper) {
-    const target = () => shown.find((x) => x.path === reported.current) ?? w;
+    const target = () => tileAt(shownRuns.current, position.current) ?? w;
     const starred = favourites.has(w.path);
     const chooseColour = prefs.defaultAction !== "apply";
     // No shortcut props: Vicinae binds the first two actions to Enter and
@@ -567,6 +616,13 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
           if (await startApply(t.path, applyOptions)) setOnDesktop(t.path);
         }} />
     );
+    // With Ctrl+T, this is how a run of variants is compared on the desktop.
+    const variants = stackSizes.get(rootOf(w)) ?? 0;
+    const stackAction = (openStack || variants > 1) && (
+      <Action title={openStack ? "Show Whole Library" : `Show ${variants} Variants`} icon={Icon.Layers}
+        shortcut={{ modifiers: ["cmd"], key: "g" }}
+        onAction={() => setStack(openStack ? "" : rootOf(target()))} />
+    );
     // Draws from what the dropdown is showing, not the whole library, so the
     // filter is the knob: "Colours > Blue" then Ctrl+Shift+R is a random blue
     // wallpaper. The one on the desktop is left out, or a small filter would
@@ -588,6 +644,7 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
           {chooseColour ? colourAction : wallpaperAction}
           {chooseColour ? wallpaperAction : colourAction}
           {stayAction}
+          {stackAction}
           {randomAction}
           <Action.Push title="Set Solid Colour" icon={Icon.Swatch} target={<SolidColour options={applyOptions} />} />
           {transitionActions()}
@@ -606,7 +663,7 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
             shortcut={{ modifiers: ["cmd"], key: "o" }}
           />
           {w.source && <Action.Open title="Open Source Page" icon={Icon.Globe01} target={w.source} />}
-          {w.color && <Action title={`More ${capitalise(w.group)} Wallpapers`} icon={{ source: Icon.CircleFilled, tintColor: w.color }} onAction={() => setColour(w.group)} />}
+          {w.color && <Action title={`More ${capitalise(w.group)} Wallpapers`} icon={{ source: Icon.CircleFilled, tintColor: w.color }} onAction={() => pickColour(w.group)} />}
           {w.color && <Action.CopyToClipboard title="Copy Wallpaper Colour" icon={Icon.Swatch} content={w.color} />}
           <Action.ShowInFinder title="Reveal in File Manager" icon={Icon.Folder} path={w.path} select />
           <Action.CopyToClipboard
@@ -614,11 +671,16 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
             content={w.path}
             shortcut={{ modifiers: ["cmd", "shift"], key: "c" }}
           />
+          {/* No shortcut: Vicinae's Ctrl+X would fire while cutting search text. */}
+          {!isCurrent(w) && (
+            <Action title="Move to Trash" icon={Icon.Trash} style={Action.Style.Destructive}
+              onAction={() => { const t = target(); if (!isCurrent(t)) void trash(t); }} />
+          )}
         </ActionPanel.Section>
         <ActionPanel.Section title="View">
-          {(filter || colour || searching) && clearFiltersAction()}
+          {(filter || colour || searching || openStack) && clearFiltersAction()}
           {colourActions()}
-          {colour && <Action title="Clear Colour Filter" icon={Icon.Swatch} onAction={() => setColour("")} />}
+          {colour && <Action title="Clear Colour Filter" icon={Icon.Swatch} onAction={() => pickColour("")} />}
           {/* A submenu, so the current sort is ticked instead of guessed. */}
           <ActionPanel.Submenu
             title="Sort By"
@@ -687,12 +749,13 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
     const starred = favourites.has(w.path) && filter !== "fav";
     const name = w.title || readableName(w.name);
     const preview = wallpaperPreview(w, canCreatePreviews);
+    const variants = collapse ? stackSizes.get(rootOf(w)) : undefined;
 
     return (
       <Grid.Item
         key={w.path}
         id={w.path}
-        content={{ value: preview ?? (isLive(w.path) ? Icon.Video : Icon.Image), tooltip: [name || prettyName(w.name), isCurrent(w) ? "Current" : "", starred ? "Favourite" : "", isLive(w.path) ? "Live" : "", w.folder !== "Root" ? folderLabel(w.folder) : "", w.resolution, !preview ? "Preview pending · Ctrl+R to retry" : ""].filter(Boolean).join(" · ") }}
+        content={{ value: preview ?? (isLive(w.path) ? Icon.Video : Icon.Image), tooltip: [name || prettyName(w.name), isCurrent(w) ? "Current" : "", starred ? "Favourite" : "", isLive(w.path) ? "Live" : "", variants ? `${variants} Variants` : "", w.folder !== "Root" ? folderLabel(w.folder) : "", w.resolution, !preview ? "Preview pending · Ctrl+R to retry" : ""].filter(Boolean).join(" · ") }}
       />
     );
   }
@@ -711,7 +774,8 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
   // gives most files a real title.
   const caption = selected
     ? [selected.title || readableName(selected.name) || prettyName(selected.name),
-      isLive(selected.path) ? "Live" : "", isCurrent(selected) ? "Current" : "", favourites.has(selected.path) ? "Favourite" : ""].filter(Boolean).join(" · ")
+      isLive(selected.path) ? "Live" : "", isCurrent(selected) ? "Current" : "", favourites.has(selected.path) ? "Favourite" : "",
+      collapse && stackSizes.has(rootOf(selected)) ? `${stackSizes.get(rootOf(selected))} Variants · Ctrl+G` : ""].filter(Boolean).join(" · ")
     : `Wallpapers${colour ? ` · ${capitalise(colour)}` : ""} · ${shown.length}`;
 
   const filterLabel =
@@ -762,27 +826,30 @@ export default function SetWallpaper({ fallbackText = "" }: Partial<LaunchProps>
       inset={Grid.Inset.Small}
       filtering={false}
       searchText={browseMode ? "" : query}
-      onSearchTextChange={browseMode ? () => undefined : setQuery}
+      // Vicinae moves its highlight to the first tile when the search text changes.
+      onSearchTextChange={browseMode ? () => undefined : (text) => { position.current = [0, 0]; setQuery(text); }}
       navigationTitle={caption}
       onSelectionChange={(id) => {
-        reported.current = id || "";
+        const next = positionOf(shownRuns.current, id ?? "");
         // Vicinae reports the first tile on open; it is already the one shown as selected.
-        if (!selectedPath && id === selected?.path) return;
-        setSelectedPath(id || "");
+        if (!next || (next[0] === position.current[0] && next[1] === position.current[1])) return;
+        position.current = next;
+        redraw((n) => n + 1);
       }}
       searchBarPlaceholder={
         browseMode
           ? selected
             ? `Enter to ${prefs.defaultAction === "apply" ? "set" : "choose a colour for"} ${describe(selected)}… (Ctrl+Shift+B to search)`
             : "Browse mode — arrow keys to move, Ctrl+Shift+B to search…"
+          : openStack ? `Search ${stackSizes.get(openStack)} variants… Ctrl+G for the whole library`
           : colour ? `Search ${colour} wallpapers… Ctrl+Shift+F for colours` : "Search wallpapers… Ctrl+Shift+F for colours"
       }
       searchBarAccessory={
-        <Grid.Dropdown tooltip={colour ? `Collections · ${capitalise(colour)} wallpapers` : "Narrow the library"} value={filter} onChange={setFilter}>
+        <Grid.Dropdown tooltip={colour ? `Collections · ${capitalise(colour)} wallpapers` : "Narrow the library"} value={filter} onChange={(value) => { setStack(""); setFilter(value); }}>
           <Grid.Dropdown.Section title="Library">
             <Grid.Dropdown.Item title={`All${colour && filter === "" ? ` · ${capitalise(colour)}` : ""} (${activeCount})`} value="" icon={Icon.Layers} />
             {(hasLive || filter === "live") && <Grid.Dropdown.Item title={`Live (${liveCount})`} value="live" icon={Icon.Video} />}
-            <Grid.Dropdown.Item title={`Stills (${activeCount - liveCount})`} value="stills" icon={Icon.Image} />
+            <Grid.Dropdown.Item title={`Stills (${stillCount})`} value="stills" icon={Icon.Image} />
             <Grid.Dropdown.Item title={`Favourites (${favouriteCount})`} value="fav" icon={Icon.Star} />
             {(recentCount > 0 || filter === "recent") && <Grid.Dropdown.Item title={`Recently Used (${recentCount})`} value="recent" icon={Icon.ArrowCounterClockwise} />}
             {(archiveCount > 0 || filter === "archive") && <Grid.Dropdown.Item title={`Archive (${archiveCount})`} value="archive" icon={Icon.Box} />}
